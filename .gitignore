@@ -1,0 +1,21 @@
+# Local deployment configuration
+include/local_config.h
+.env
+.env.*
+*.pem
+*.crt
+*.key
+*.p12
+*.pfx
+
+# PlatformIO, local editors and build artifacts
+.pio/
+.vscode/
+.idea/
+__pycache__/
+*.bin
+*.elf
+*.map
+*.log
+.DS_Store
+Thumbs.db
