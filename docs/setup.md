@@ -33,8 +33,8 @@ Complete Wi-Fi setup first so the portal indicators do not mask the calibration 
 
 1. With the platform empty and the board running, hold both buttons for two seconds and release them.
 2. Keep the platform empty while the main LED gives a double pulse. The firmware tares the sensor and captures an unloaded reference.
-3. When the main LED stays on and the auxiliary LED gives a double pulse, place **100 g** on the platform. Keep it still during the reference reading.
-4. Check the serial monitor for the verification reading and the calibration result. If the measured change is too small, check the wiring and repeat calibration.
+3. When the main LED stays on and the auxiliary LED gives a double pulse, place **100 g** on the platform within ten seconds. Keep it still until verification finishes.
+4. Check for a reading near 100 g and `[CAL] Done. Factor saved.` in the serial monitor. If the reference times out or the change is too small, check the load and wiring before retrying. If storage fails, the new factor only lasts until restart.
 5. Remove the reference mass. Allow the scale to settle before starting a session.
 
 The [calibration routine](../src/features/calibration.cpp) calculates counts per gram as the difference between the loaded and unloaded raw averages divided by 100. It stores the factor in NVS under `cal_scale`.
@@ -47,6 +47,8 @@ The [calibration routine](../src/features/calibration.cpp) calculates counts per
 | Tap button 2 | The session becomes ready and the auxiliary LED pulses once per second when connected |
 | Add a 100 g reference and wait | The serial log identifies an addition close to +100 g |
 | Remove the reference and wait | The log identifies a removal close to −100 g |
+| Place an empty container on the scale, wait for the addition, then tap button 1 | After `[BTN] Tare done`, leaving the container in place produces no removal event |
+| Add 100 g to the tared container | The log shows an addition close to +100 g |
 | Tap button 2 again | The session finishes |
 | Restart with the platform empty | The saved scale factor loads before the boot tare |
 

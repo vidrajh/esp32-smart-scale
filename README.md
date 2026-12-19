@@ -1,59 +1,53 @@
 # ESP32 Smart Scale
 
-Firmware for a Wi-Fi scale that measures how much weight was added or removed. An ESP32-C3 reads a load cell through an HX711, waits for the reading to settle, and records the difference from the previous stable weight.
+A battery-powered scale for tracking food waste in kitchens. Leave a container on the platform and the ESP32-C3 records how much goes in or comes out. If the weight settles at **350 g** and then **275 g**, the scale reports **−75 g**.
 
-For example, if the scale settles at 350 g and then at 275 g, the next event is **−75 g**. This lets a receiving application distinguish an addition from a removal without processing a continuous stream of sensor readings.
+<p align="center">
+  <img src="docs/images/prototype.png" width="460" alt="Stainless steel scale with adjustable feet, front-panel buttons, status lights and a battery gauge">
+  <br>
+  <em>The 60 kg prototype built for the Food IQ team project.</em>
+</p>
 
-[Measurement logic](src/features/sensor_task.cpp) · [Hardware and calibration](docs/setup.md) · [Firmware architecture](docs/architecture.md) · [Network integration](docs/network.md)
+[Wiring and calibration](docs/setup.md) · [Firmware architecture](docs/architecture.md) · [Network integration](docs/network.md)
 
-## From a reading to an event
+## How a measurement works
 
-```mermaid
-flowchart LR
-    A["Load cell"] --> B["HX711"]
-    B --> C["ESP32-C3"]
-    C --> D{"Stable change?"}
-    D -- Yes --> E["Signed change in grams"]
-    E --> F["Serial monitor"]
-    E --> G["Optional HTTPS report"]
-    D -- No --> C
-```
+The ESP32-C3 reads a load cell through an HX711 amplifier. The [sensor task](src/features/sensor_task.cpp) averages ten samples at a time and compares the result with the last accepted weight.
 
-The [sensor task](src/features/sensor_task.cpp) averages ten samples per reading. A change of **20 g or more** starts a stability check. Readings must stay within **±6 g** of a candidate value for **800 ms** before the task takes a final 20-sample average. The firmware updates its baseline even when reporting is off.
+1. A change of **20 g or more** starts a stability check.
+2. Readings must stay within **±6 g** of the candidate weight for **800 ms**. Movement outside that band restarts the check.
+3. A final **20-sample average** confirms the change. If it still meets the threshold and stays in the band, the scale logs the signed difference and adopts the new weight as its baseline.
 
-These are configurable detection thresholds. They describe the algorithm, not the accuracy of the load cell.
+These [settings](src/app_config.h) control event detection. The 6 g band is a stability check. Actual accuracy depends on the load cell, mounting and calibration.
 
-## Hardware and controls
+## First bench test
 
-The firmware uses the Arduino framework and FreeRTOS on an ESP32-C3. Two push buttons control weighing and calibration. Two status LEDs provide feedback without a display.
-
-| Action | Result |
-| --- | --- |
-| Tap button 1 | Tare the scale |
-| Tap button 2 | Start or finish a measurement session |
-| Hold both for 2 seconds during operation | Calibrate with a 100 g reference mass |
-| Hold both through startup for 3 seconds | Clear the saved Wi-Fi credentials and restart |
-
-The built-in Wi-Fi setup page saves the network settings in nonvolatile storage. The calibration factor and the optional server-assigned device ID also survive a restart.
-
-## Build
-
-Install Python 3 and PlatformIO Core, then run these commands from the repository root.
+Use the [GPIO table](docs/setup.md#pin-assignments) to wire the board. With Python 3 and PlatformIO Core installed, run the following from the repository root.
 
 ```sh
 python tools/configure.py
 pio run
+pio run -t upload
+pio device monitor -b 115200
 ```
 
-The first command creates an ignored `include/local_config.h` with a unique setup password. It preserves any existing configuration. The [example header](include/local_config.example.h) lists the available settings.
+The [configuration script](tools/configure.py) creates a private `include/local_config.h` with a unique setup password. It preserves an existing file. Leave the API and update URLs empty for a local test.
 
-For a first bench test, leave the server and update URLs empty. Follow the [wiring and calibration guide](docs/setup.md), then open the serial monitor at **115200 baud**. The scale can report readings locally without a backend.
+Start with an empty platform and wait for `[SENSOR] tared`. Connect to **Scale-Setup** using the generated password, enter the router credentials and let the board restart. Follow the [100 g calibration steps](docs/setup.md#calibrate-with-100-g), then add and remove the reference mass. Expect an `ADD` near +100 g and a `REMOVE` near −100 g in the serial monitor.
 
-## Project scope
+| Control | Action |
+| --- | --- |
+| Tap button 1 | Tare the current load and reset the measurement baseline |
+| Tap button 2 | Start or finish a reporting session |
+| Hold both for 2 seconds outside a session | Calibrate with a 100 g reference mass |
+| Hold both through startup for 3 seconds | Clear saved Wi-Fi credentials and restart |
 
-- **Measurement** — Boot tare, two-point calibration, stable change detection and signed weight events.
-- **Connectivity** — Wi-Fi provisioning, NTP time synchronization, optional device registration and HTTPS session reports.
-- **Updates** — An optional boot-time check for a firmware manifest, skipped when a session is already active at the check.
-- **Offline behavior** — The scale continues measuring locally. The active measurement task skips offline reports. The separate LittleFS queue implementation is currently unused.
+## What gets sent
 
-The repository contains the firmware and setup portal. The receiving API and firmware hosting service are separate systems.
+The scale logs accepted changes locally even outside a session. Starting a session keeps the current baseline. During a session, a connected board with a configured API sends the signed change in grams over HTTPS. Offline readings and failed reports are **not replayed**.
+
+The [network guide](docs/network.md) covers device registration, session events, certificates and optional boot-time firmware updates. The receiving API and firmware hosting service are separate from this repository.
+
+## Tests
+
+The [detector tests](tests/weight_detector_test.cpp) run on a computer with a C++11 compiler. They cover signed changes, tare, rejected disturbances, threshold boundaries and timer rollover. See the [test commands](docs/architecture.md#running-the-detector-tests) and [physical bench checklist](docs/setup.md#bench-check).
