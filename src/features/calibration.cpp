@@ -41,17 +41,24 @@ bool calibration_run_100g() {
   Serial.printf("2) Place the 100 g weight and keep it steady...\r\n");
   app_set_bits(AppBits::CALIB_WAIT_100G);
 
-  // Wait until “something present”
+  // Wait for the reference. Never use a timeout reading as a calibration.
   long raw_ref = 0;
+  bool detected = false;
   const uint32_t t0 = millis();
   while (millis() - t0 < 10000) {
     raw_ref = readRawAvg(10);
-    if (labs(raw_ref - raw_zero) > 200) break;   // heuristic threshold
+    if (labs(raw_ref - raw_zero) > 200) {
+      detected = true;
+      break;
+    }
     vTaskDelay(pdMS_TO_TICKS(150));
   }
 
-  // Re-average with weight on
-  raw_ref = readRawAvg(20);
+  if (detected) raw_ref = readRawAvg(20);
+  if (!detected) {
+    Serial.println("[CAL] No reference detected within 10 seconds");
+    return false;
+  }
   const long delta = raw_ref - raw_zero;
 
   if (labs(delta) < 100) {
@@ -63,11 +70,6 @@ bool calibration_run_100g() {
   float scale = (float)delta / 100.0f;
   HX::setCalibrationFactor(scale);
 
-  // Save; report if it fails
-  if (!nvs_save_float(KEY_SCALE, scale)) {
-    Serial.println("[CAL] WARNING: failed to save scale to NVS");
-  }
-
   Serial.printf("[CAL] raw_ref=%ld  delta=%ld  scale=%.6f counts/gram\r\n",
                 raw_ref, delta, scale);
 
@@ -76,14 +78,16 @@ bool calibration_run_100g() {
   if (verify < 0.0f) {
     scale = -scale;
     HX::setCalibrationFactor(scale);
-    (void)nvs_save_float(KEY_SCALE, scale);
     verify = HX::getUnits(15);
     Serial.printf("[CAL] Sign corrected. New scale=%.6f; Verify=%.1f g\r\n", scale, verify);
   } else {
     Serial.printf("[CAL] Verify: ~%.1f g (with 100 g on)\r\n", verify);
   }
 
+  if (!nvs_save_float(KEY_SCALE, scale)) {
+    Serial.println("[CAL] Factor active until restart only. Failed to save to NVS.");
+    return false;
+  }
   Serial.printf("[CAL] Done. Factor saved.\r\n\r\n");
-  app_clear_bits(AppBits::CALIB_WAIT_100G);
   return true;
 }

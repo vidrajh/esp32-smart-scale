@@ -5,13 +5,11 @@
 #include "app_config.h"
 #include "core/app_state.h"
 #include "drivers/led_driver.h"
-#include "drivers/hx711_driver.h"
 #include "net/wifi_manager.h"
 #include "core/timekeeper.h"
 #include "features/sensor_task.h"
 #include "storage/nvs_store.h"
 #include "drivers/button_driver.h"
-#include "features/calibration.h"
 #include "net/http_client.h"
 #include "core/identity.h"
 #include "net/api_client.h"
@@ -142,7 +140,7 @@ void supervisor_start() {
     buttonTask,
     "btn_handler",
     TASK_STACK_BTN_HANDLER,
-    nullptr,    // stack: calibration needs some room
+    nullptr,
     TASK_PRIO_BTN_HANDLER,
     nullptr,
     (TASK_CORE_BTN_HANDLER < 0) ? tskNO_AFFINITY : TASK_CORE_BTN_HANDLER
@@ -187,20 +185,22 @@ static void buttonTask(void*) {
   for (;;) {
     ButtonEvent ev;
     if (buttons_get_event(ev, portMAX_DELAY)) {   // block until event
+      // Only the sensor task may touch the HX711. Keep the command set
+      // until it finishes so repeated button presses cannot overlap.
+      const auto bits = app_get_bits();
+      if (!(bits & AppBits::SENSOR_INITIALIZED) || (bits & AppBits::SENSOR_COMMANDS)) {
+        Serial.println("[BTN] Sensor busy or unavailable");
+        continue;
+      }
       if (ev.type == ButtonEventType::BOTH_LONG) {
-        Serial.printf("[BTN] Both long → calibration\r\n");
+        if (bits & AppBits::READY) {
+          Serial.println("[BTN] Finish the session before calibration");
+          continue;
+        }
         app_set_bits(AppBits::CALIB_ACTIVE);
-
-        bool ok = calibration_run_100g();
-
-        app_clear_bits(AppBits::CALIB_ACTIVE);
-        Serial.printf("[BTN] Calibration %s\r\n", ok ? "OK" : "FAILED");
       }
       else if (ev.type == ButtonEventType::BTN1_SHORT) {
-        app_set_bits(AppBits::CALIB_ACTIVE);
-        HX::tare(30);
-        app_clear_bits(AppBits::CALIB_ACTIVE);
-        Serial.println("[BTN] Tare done");
+        app_set_bits(AppBits::TARE_REQUEST);
       }
       else if (ev.type == ButtonEventType::BTN2_SHORT) {
         const bool wasReady = (app_get_bits() & AppBits::READY);

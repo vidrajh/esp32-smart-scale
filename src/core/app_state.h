@@ -23,6 +23,9 @@ namespace AppBits {
   static constexpr EventBits_t READY       = 1 << 6;
   static constexpr EventBits_t CALIB_WAIT_REMOVE = 1 << 7;
   static constexpr EventBits_t CALIB_WAIT_100G = 1 << 8;
+  static constexpr EventBits_t SENSOR_INITIALIZED = 1 << 9;
+  static constexpr EventBits_t TARE_REQUEST = 1 << 10;
+  static constexpr EventBits_t SENSOR_COMMANDS = TARE_REQUEST | CALIB_ACTIVE;
 }
 
 void app_state_init();

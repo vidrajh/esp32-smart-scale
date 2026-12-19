@@ -6,6 +6,7 @@
 #include "drivers/hx711_driver.h"
 #include "core/app_state.h"
 #include "features/calibration.h"
+#include "features/weight_detector.h"
 #include "net/api_client.h"
 
 // --- Pins (set to your wiring) ---
@@ -50,80 +51,50 @@ static void sensorTask(void*) {
   HX::tare(50);
   Serial.printf("[SENSOR] tared\r\n");
 
-  const TickType_t period = pdMS_TO_TICKS(100); // 100 ms = 10 Hz
-
-  // --- Simple state machine for stable detection ---
-  enum DetectState { IDLE, STABILIZING };
-  DetectState state = IDLE;
-
-  float    lastStable   = 0.0f;  // last accepted stable value
-  float    candidate    = 0.0f;  // target we’re trying to stabilize around
-  bool     inBand       = false;
-  uint32_t stableSince  = 0;
+  WeightDetector detector(DELTA_SEND_G, STABILITY_BAND_G, STABILITY_MS);
+  app_set_bits(AppBits::SENSOR_INITIALIZED);
 
   for (;;) {
-    // Pause sensor during calibration
-    if (app_get_bits() & AppBits::CALIB_ACTIVE) {
-      vTaskDelay(pdMS_TO_TICKS(100));
+    // Wake on a button command or after the usual pause between readings.
+    const auto commands = xEventGroupWaitBits(app_events(), AppBits::SENSOR_COMMANDS,
+                                              pdFALSE, pdFALSE, pdMS_TO_TICKS(100));
+    if (commands & AppBits::SENSOR_COMMANDS) {
+      if (commands & AppBits::TARE_REQUEST) {
+        HX::tare(30);
+        Serial.println("[BTN] Tare done");
+      } else {
+        const bool ok = calibration_run_100g();
+        Serial.printf("[BTN] Calibration %s\r\n", ok ? "OK" : "FAILED");
+      }
+      // Calibration also tares before checking the reference, even if it fails.
+      detector.reset();
+      app_clear_bits(AppBits::SENSOR_COMMANDS | AppBits::CALIB_WAIT_100G);
       continue;
     }
 
-    // Read an instantaneous-but-averaged value from HX711
-    float reading = HX::getUnits(10);   // already averaged by the lib
+    const float reading = HX::getUnits(10);
+    if (app_get_bits() & AppBits::SENSOR_COMMANDS) continue;
+    if (!detector.observe(reading, millis())) continue;
 
-    switch (state) {
-      case IDLE: {
-        float delta = fabsf(reading - lastStable);
-        if (delta >= DELTA_SEND_G) {
-          candidate   = reading;
-          inBand      = false;
-          stableSince = millis();
-          state       = STABILIZING;
-          Serial.printf("[MEAS] Δ=%.1fg detected → stabilizing near %.1f g\r\n", delta, candidate);
-        }
-        break;
-      }
+    const float finalVal = HX::getUnits(20);
+    const auto bits = app_get_bits();
+    if (bits & AppBits::SENSOR_COMMANDS) continue;
 
-      case STABILIZING: {
-        if (fabsf(reading - candidate) <= STABILITY_BAND_G) {
-          if (!inBand) { inBand = true; stableSince = millis(); }
-        } else {
-          candidate   = reading;
-          inBand      = false;
-          stableSince = millis();
-        }
+    const float prev = detector.baseline();
+    float diff;
+    if (!detector.confirm(finalVal, diff)) continue;
 
-        if (inBand && (millis() - stableSince) >= STABILITY_MS) {
-          // Take a precise value NOW (don’t use any IIR)
-          float finalVal = HX::getUnits(20);
-
-          float prev = lastStable;
-          float diff = finalVal - prev;
-          lastStable = finalVal;
-
-          const char* kind = (diff >= 0.0f) ? "ADD" : "REMOVE";
-          Serial.printf("[MEAS] %s stable: Δ%.1f g (now %.1f g, prev %.1f g)\r\n", kind, diff , finalVal, prev);
-
-          if ((app_get_bits() & AppBits::READY) == 0) {
-            Serial.println("[MEAS] not ready; not posting and not queueing");
-          } else {
-            if (!SERVER_BASE_URL[0]) {
-              Serial.println("[MEAS] Local measurement only");
-            } else if (app_get_bits() & AppBits::NET_UP) {
-              bool ok = api_post_weight(diff, DEVICE_NAME);
-              Serial.printf("[MEAS] post Δweight %.2f → %s\r\n", diff, ok ? "OK" : "FAIL");
-            } else {
-              Serial.println("[MEAS] offline, skipped post");
-            }
-          }
-
-          state  = IDLE;
-          inBand = false;
-        }
-        break;
-      }
+    Serial.printf("[MEAS] %s stable: Δ%.1f g (now %.1f g, prev %.1f g)\r\n",
+                  diff > 0 ? "ADD" : "REMOVE", diff, finalVal, prev);
+    if (!(bits & AppBits::READY)) {
+      Serial.println("[MEAS] not ready; not posting and not queueing");
+    } else if (!SERVER_BASE_URL[0]) {
+      Serial.println("[MEAS] Local measurement only");
+    } else if (bits & AppBits::NET_UP) {
+      const bool ok = api_post_weight(diff, DEVICE_NAME);
+      Serial.printf("[MEAS] post Δweight %.2f → %s\r\n", diff, ok ? "OK" : "FAIL");
+    } else {
+      Serial.println("[MEAS] offline, skipped post");
     }
-
-    vTaskDelay(period);  // ~100 ms (10 Hz)
   }
 }
